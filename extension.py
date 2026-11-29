@@ -48,7 +48,7 @@ class Sheet:
 
 
 def _root() -> Path:
-    return vis.workspace_root()
+    return vis.ctx.workspace.root()
 
 
 def _path(path: str | os.PathLike[str]) -> Path:
@@ -157,7 +157,7 @@ class Reel:
     end of the traceback. See `doc("reel.guide")` for the video guide.
     """
 
-    @vis.method(activity=vis.Activity(label="Read the video guide"))
+    @vis.extension.method(activity=vis.Activity(label="Read the video guide"))
     def guide(self) -> str:
         """# Make a video with fframes (`reel`)
 
@@ -294,7 +294,7 @@ class Reel:
         """
         return cleandoc(self.guide.__doc__)
 
-    @vis.method(
+    @vis.extension.method(
         activity=vis.Activity(
             label="Read video timeline", show_start=False, render=_timeline_activity
         )
@@ -309,7 +309,7 @@ class Reel:
         """Size, fps, duration, scenes and audio tracks, without rendering."""
         return core.timeline(_path(script), **_opts(script_args, None, None, python, 300))
 
-    @vis.method(
+    @vis.extension.method(
         tag="verification",
         activity=vis.Activity(label="Render video frames", render=_frames_activity),
     )
@@ -338,11 +338,11 @@ class Reel:
         ids: list[str] = []
         if attach:
             for s in shots[:MAX_ATTACHED_FRAMES]:
-                row = vis.attach(s.path, label=f"{path.stem} {s.spec}")
+                row = vis.attachments.create(s.path, label=f"{path.stem} {s.spec}")
                 ids.append(str(row["id"]))
         return Frames(shots, tuple(ids))
 
-    @vis.method(
+    @vis.extension.method(
         tag="mutation", activity=vis.Activity(label="Render video", render=_render_activity)
     )
     def render(
@@ -375,11 +375,13 @@ class Reel:
         aid = None
         if attach and Path(rendered.output).stat().st_size <= MAX_ATTACHED_VIDEO_BYTES:
             aid = str(
-                vis.attach(rendered.output, label=Path(rendered.output).name, audience="user")["id"]
+                vis.attachments.create(
+                    rendered.output, label=Path(rendered.output).name, audience="user"
+                )["id"]
             )
         return Video(rendered, aid)
 
-    @vis.method(
+    @vis.extension.method(
         tag="verification", activity=vis.Activity(label="Inspect video", render=_inspect_activity)
     )
     def inspect(
@@ -392,7 +394,7 @@ class Reel:
         """Check sampled frames for missing media and fonts, clipped text and errors, without encoding."""
         return core.inspect(_path(script), **_opts(script_args, None, None, python))
 
-    @vis.method(activity=vis.Activity(label="Make contact sheet", render=_strip_activity))
+    @vis.extension.method(activity=vis.Activity(label="Make contact sheet", render=_strip_activity))
     def strip(
         self,
         script: str,
@@ -408,13 +410,13 @@ class Reel:
         out.parent.mkdir(parents=True, exist_ok=True)
         sheet = core.strip(path, out, **_opts(script_args, None, None, python))
         aid = (
-            str(vis.attach(sheet.output, label=f"{path.stem} contact sheet")["id"])
+            str(vis.attachments.create(sheet.output, label=f"{path.stem} contact sheet")["id"])
             if attach
             else None
         )
         return Sheet(sheet.output, sheet.frames, aid, sheet.diagnostics)
 
-    @vis.method(
+    @vis.extension.method(
         tag="mutation",
         activity=vis.Activity(label="Create video script", show_start=False, render=_new_activity),
     )
@@ -445,7 +447,7 @@ Before the first video in this session, read the full guide with `doc("reel.guid
 Start with `reel.new`, then write the video. Run `reel.frames` and look at the attached PNGs. Fix the findings. Check the motion with `reel.strip` and run `reel.inspect`. Then run `reel.render`.
 """
 
-vis.register_extension(
+vis.extension.register(
     vis.Extension(
         name="vis-reel",
         description="Make videos in Python with fframes: scaffold, inspect, render frames and video.",
