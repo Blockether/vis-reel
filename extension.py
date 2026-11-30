@@ -9,7 +9,8 @@ from inspect import cleandoc
 from pathlib import Path
 from typing import Annotated
 
-import blockether.vis.extension as vis
+from blockether import vis
+from blockether.vis import activity
 
 import vis_reel as core
 from vis_reel import FrameShot, Inspection, Rendered, Timeline
@@ -48,7 +49,7 @@ class Sheet:
 
 
 def _root() -> Path:
-    return vis.ctx.workspace.root()
+    return vis.context.workspace_root()
 
 
 def _path(path: str | os.PathLike[str]) -> Path:
@@ -72,11 +73,11 @@ def _opts(script_args, renderer, scale, python, timeout_s=3600.0) -> dict:
     }
 
 
-def _findings(items) -> tuple[vis.ActivityBlock, ...]:
+def _findings(items) -> tuple[activity.ActivityBlock, ...]:
     rows = tuple(
         (str(d.get("severity", "")), str(d.get("message", "")))[:2] for d in list(items)[:50]
     )
-    return (vis.ActivityTable(("Severity", "Finding"), rows),) if rows else ()
+    return (activity.ActivityTable(("Severity", "Finding"), rows),) if rows else ()
 
 
 def _timeline_activity(*, phase, result, **_):
@@ -90,32 +91,32 @@ def _timeline_activity(*, phase, result, **_):
         )
         for s in result.scenes
     )
-    content = (vis.ActivityTable(("Scene", "Start", "Duration"), rows),) if rows else ()
-    return vis.ActivityPresentation("Read video timeline", str(result), content)
+    content = (activity.ActivityTable(("Scene", "Start", "Duration"), rows),) if rows else ()
+    return activity.ActivityPresentation("Read video timeline", str(result), content)
 
 
 def _frames_activity(*, phase, result, **_):
     if phase != "success":
         return None
     images = tuple(
-        vis.ActivityImage(aid, f"{s.spec} (frame {s.frame})")
+        activity.ActivityImage(aid, f"{s.spec} (frame {s.frame})")
         for s, aid in zip(result.shots, result.attachment_ids)
     )
     problems = sum(len(s.diagnostics) for s in result.shots)
     summary = f"{len(result.shots)} frames" + (f", {problems} findings" if problems else "")
     found = _findings(d for s in result.shots for d in s.diagnostics)
-    return vis.ActivityPresentation("Render video frames", summary, images + found)
+    return activity.ActivityPresentation("Render video frames", summary, images + found)
 
 
 def _render_activity(*, phase, result, **_):
     if phase != "success":
         return None
     content = (
-        (vis.ActivityVideo(result.attachment_id, Path(result.rendered.output).name),)
+        (activity.ActivityVideo(result.attachment_id, Path(result.rendered.output).name),)
         if result.attachment_id
         else ()
     )
-    return vis.ActivityPresentation("Render video", str(result.rendered), content)
+    return activity.ActivityPresentation("Render video", str(result.rendered), content)
 
 
 def _inspect_activity(*, phase, result, **_):
@@ -124,26 +125,44 @@ def _inspect_activity(*, phase, result, **_):
     summary = f"{result.checked_frames} frames checked, " + (
         "no findings" if result.is_clean else f"{len(result.findings)} findings"
     )
-    return vis.ActivityPresentation("Inspect video", summary, _findings(result.findings))
+    return activity.ActivityPresentation("Inspect video", summary, _findings(result.findings))
 
 
 def _strip_activity(*, phase, result, **_):
     if phase != "success":
         return None
     content = (
-        (vis.ActivityImage(result.attachment_id, "Contact sheet"),) if result.attachment_id else ()
+        (activity.ActivityImage(result.attachment_id, "Contact sheet"),)
+        if result.attachment_id
+        else ()
     )
     summary = f"{len(result.frames)} frames" + (
         f", {len(result.diagnostics)} findings" if result.diagnostics else ""
     )
     found = _findings(result.diagnostics)
-    return vis.ActivityPresentation("Make contact sheet", summary, content + found)
+    return activity.ActivityPresentation("Make contact sheet", summary, content + found)
 
 
 def _new_activity(*, phase, result, **_):
     if phase != "success":
         return None
-    return vis.ActivityPresentation("Create video script", str(result))
+    return activity.ActivityPresentation("Create video script", str(result))
+
+
+PROMPT = """\
+Use `reel` to make a video in one Python file with `fframes`.
+Before the first video in this session, read the full guide with `doc("reel.guide")`.
+Start with `reel.new`, then write the video. Run `reel.frames` and look at the attached PNGs. Fix the findings. Check the motion with `reel.strip` and run `reel.inspect`. Then run `reel.render`.
+"""
+
+ext = vis.Extension(
+    name="vis-reel",
+    description="Make videos in Python with fframes: scaffold, inspect, render frames and video.",
+    version="0.2.0",
+    alias="reel",
+    prompt=PROMPT,
+    env=("FFRAMES_PYTHON", "TMPDIR"),
+)
 
 
 class Reel:
@@ -157,7 +176,7 @@ class Reel:
     end of the traceback. See `doc("reel.guide")` for the video guide.
     """
 
-    @vis.extension.method(activity=vis.Activity(label="Read the video guide"))
+    @ext.method(activity=activity.Activity(label="Read the video guide"))
     def guide(self) -> str:
         """# Make a video with fframes (`reel`)
 
@@ -294,8 +313,8 @@ class Reel:
         """
         return cleandoc(self.guide.__doc__)
 
-    @vis.extension.method(
-        activity=vis.Activity(
+    @ext.method(
+        activity=activity.Activity(
             label="Read video timeline", show_start=False, render=_timeline_activity
         )
     )
@@ -309,9 +328,9 @@ class Reel:
         """Size, fps, duration, scenes and audio tracks, without rendering."""
         return core.timeline(_path(script), **_opts(script_args, None, None, python, 300))
 
-    @vis.extension.method(
+    @ext.method(
         tag="verification",
-        activity=vis.Activity(label="Render video frames", render=_frames_activity),
+        activity=activity.Activity(label="Render video frames", render=_frames_activity),
     )
     def frames(
         self,
@@ -338,12 +357,12 @@ class Reel:
         ids: list[str] = []
         if attach:
             for s in shots[:MAX_ATTACHED_FRAMES]:
-                row = vis.attachments.create(s.path, label=f"{path.stem} {s.spec}")
-                ids.append(str(row["id"]))
+                attachment = vis.Attachment.publish(s.path, label=f"{path.stem} {s.spec}")
+                ids.append(attachment.id)
         return Frames(shots, tuple(ids))
 
-    @vis.extension.method(
-        tag="mutation", activity=vis.Activity(label="Render video", render=_render_activity)
+    @ext.method(
+        tag="mutation", activity=activity.Activity(label="Render video", render=_render_activity)
     )
     def render(
         self,
@@ -374,15 +393,14 @@ class Reel:
         )
         aid = None
         if attach and Path(rendered.output).stat().st_size <= MAX_ATTACHED_VIDEO_BYTES:
-            aid = str(
-                vis.attachments.create(
-                    rendered.output, label=Path(rendered.output).name, audience="user"
-                )["id"]
-            )
+            aid = vis.Attachment.publish(
+                rendered.output, label=Path(rendered.output).name, audience="user"
+            ).id
         return Video(rendered, aid)
 
-    @vis.extension.method(
-        tag="verification", activity=vis.Activity(label="Inspect video", render=_inspect_activity)
+    @ext.method(
+        tag="verification",
+        activity=activity.Activity(label="Inspect video", render=_inspect_activity),
     )
     def inspect(
         self,
@@ -394,7 +412,7 @@ class Reel:
         """Check sampled frames for missing media and fonts, clipped text and errors, without encoding."""
         return core.inspect(_path(script), **_opts(script_args, None, None, python))
 
-    @vis.extension.method(activity=vis.Activity(label="Make contact sheet", render=_strip_activity))
+    @ext.method(activity=activity.Activity(label="Make contact sheet", render=_strip_activity))
     def strip(
         self,
         script: str,
@@ -410,15 +428,17 @@ class Reel:
         out.parent.mkdir(parents=True, exist_ok=True)
         sheet = core.strip(path, out, **_opts(script_args, None, None, python))
         aid = (
-            str(vis.attachments.create(sheet.output, label=f"{path.stem} contact sheet")["id"])
+            vis.Attachment.publish(sheet.output, label=f"{path.stem} contact sheet").id
             if attach
             else None
         )
         return Sheet(sheet.output, sheet.frames, aid, sheet.diagnostics)
 
-    @vis.extension.method(
+    @ext.method(
         tag="mutation",
-        activity=vis.Activity(label="Create video script", show_start=False, render=_new_activity),
+        activity=activity.Activity(
+            label="Create video script", show_start=False, render=_new_activity
+        ),
     )
     def new(
         self,
@@ -441,20 +461,4 @@ class Reel:
         )
 
 
-PROMPT = """\
-Use `reel` to make a video in one Python file with `fframes`.
-Before the first video in this session, read the full guide with `doc("reel.guide")`.
-Start with `reel.new`, then write the video. Run `reel.frames` and look at the attached PNGs. Fix the findings. Check the motion with `reel.strip` and run `reel.inspect`. Then run `reel.render`.
-"""
-
-vis.extension.register(
-    vis.Extension(
-        name="vis-reel",
-        description="Make videos in Python with fframes: scaffold, inspect, render frames and video.",
-        version="0.1.8",
-        alias="reel",
-        prompt=PROMPT,
-        env=("FFRAMES_PYTHON", "TMPDIR"),
-        symbols=[vis.Symbol(Reel(), name="reel")],
-    )
-)
+ext.expose(Reel(), name="reel")
