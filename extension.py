@@ -311,7 +311,9 @@ class Reel:
         `--renderer cpu|skia-cpu|gpu`, `--scale 0.5`, `--json`. Time specs: `120f`, `3.2s`, `1:05.5`,
         `50%`, `start`, `end`, a scene name, `Intro@1.2s`, `#3`.
         """
-        return cleandoc(self.guide.__doc__)
+        doc = self.guide.__doc__
+        assert doc is not None
+        return cleandoc(doc)
 
     @ext.method(
         activity=activity.Activity(
