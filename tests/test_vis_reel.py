@@ -1,6 +1,8 @@
 """End-to-end tests: each call runs a real fframes script in a new process."""
 
 import importlib.util
+import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +66,138 @@ def test_inspect_and_strip(starter, tmp_path):
     assert v.inspect(starter).checked_frames > 0
     sheet = v.strip(starter, tmp_path / "sheet.png")
     assert len(sheet.frames) == 12 and Path(sheet.output).is_file()
+
+
+@pytest.fixture
+def ffmpeg():
+    if binary := shutil.which("ffmpeg"):
+        return binary
+    pytest.skip("ffmpeg is not on PATH")
+
+
+def gif_frames(path):
+    """The image rectangles and transparency flags, before any viewer composites them."""
+    with path.open("rb") as stream:
+        assert stream.read(6) == b"GIF89a"
+        width, height, flags, _, _ = struct.unpack("<HHBBB", stream.read(7))
+        assert flags & 0x80
+        stream.seek(3 << ((flags & 7) + 1), 1)
+
+        def skip_blocks():
+            while size := stream.read(1)[0]:
+                stream.seek(size, 1)
+
+        opaque = True
+        loop = False
+        delay = 0
+        frames = []
+        while block := stream.read(1):
+            if block == b";":
+                assert loop
+                break
+            if block == b"!":
+                label = stream.read(1)
+                if label == b"\xf9":
+                    assert stream.read(1) == b"\x04"
+                    flags, delay, _ = struct.unpack("<BHB", stream.read(4))
+                    assert stream.read(1) == b"\0"
+                    opaque = not (flags & 1)
+                elif label == b"\xff":
+                    size = stream.read(1)[0]
+                    name = stream.read(size)
+                    if name == b"NETSCAPE2.0":
+                        assert stream.read(4) == b"\x03\x01\0\0"
+                        loop = True
+                    skip_blocks()
+                else:
+                    skip_blocks()
+                continue
+            assert block == b"," and opaque
+            x, y, w, h, flags = struct.unpack("<HHHHB", stream.read(9))
+            assert (x, y, w, h) == (0, 0, width, height)
+            assert not flags & 0x80  # every frame uses the global palette
+            stream.read(1)
+            skip_blocks()
+            frames.append(delay)
+            opaque = True
+        assert block == b";"
+        return frames
+
+
+def test_gif_has_opaque_full_frames(starter, tmp_path, ffmpeg):
+    out = tmp_path / "clip.gif"
+    result = v.gif(starter, out, width=161)
+    assert (result.frames, result.fps, result.width, result.height) == (30, 15, 161, 91)
+    assert struct.unpack_from("<HH", out.read_bytes(), 6) == (161, 91)
+    assert result.size_bytes == out.stat().st_size
+    delays = gif_frames(out)
+    assert len(delays) == result.frames
+    assert sum(delays) == pytest.approx(200, abs=1)
+    assert v.flicker(out).checked_frames == 30
+
+
+def test_gif_defaults_to_source_width_and_can_repeat_frames(starter, tmp_path, ffmpeg):
+    out = tmp_path / "repeat.gif"
+    result = v.gif(starter, out, fps=30)
+    assert (result.frames, result.width, result.height) == (60, 640, 360)
+    assert len(gif_frames(out)) == 60
+
+
+def test_gif_checks_options_before_rendering(starter, tmp_path):
+    for kw, message in (({"fps": 0}, "fps"), ({"fps": 51}, "fps"), ({"width": 0}, "width")):
+        with pytest.raises(ValueError, match=message):
+            v.gif(starter, tmp_path / "clip.gif", **kw)
+    with pytest.raises(ValueError, match=".gif"):
+        v.gif(starter, tmp_path / "clip.mp4")
+
+
+def test_missing_ffmpeg_is_explained(starter, tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    with pytest.raises(v.FFramesError, match="ffmpeg on PATH"):
+        v.gif(starter, tmp_path / "clip.gif")
+
+
+def test_flicker_finds_dropout_in_script_video_and_gif(tmp_path, ffmpeg):
+    script = tmp_path / "drop.py"
+    script.write_text(
+        """import sys
+import fframes as ff
+
+T = ff.template('''<svg xmlns="http://www.w3.org/2000/svg" width="96" height="72">
+<rect width="96" height="72" fill="white"/>
+<rect x="12" y="12" width="72" height="48" fill="navy" opacity="{opacity}"/>
+</svg>''')
+
+class V:
+    width, height, fps, duration = 96, 72, 10, 0.6
+
+    def render_frame(self, frame, ctx):
+        return T(opacity=0 if frame.index == 2 else 1)
+
+sys.exit(ff.cli(V()))
+"""
+    )
+    video = v.render(script, tmp_path / "drop.mp4")
+    animation = v.gif(script, tmp_path / "drop.gif", fps=10)
+    for path in (script, video.output, animation.output):
+        check = v.flicker(path)
+        assert check.checked_frames == 6
+        assert [f.frame for f in check.flicker_frames] == [2]
+        assert [f.frame for f in check.vanished_frames] == [2]
+        assert check.flicker_frames[0].percent == pytest.approx(50.0, abs=2)
+
+
+def test_frame_dump_uses_skia_unless_overridden(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(*args, **kw):
+        calls.append(kw["renderer"])
+        return []
+
+    monkeypatch.setattr(v, "run_json", fake_run)
+    v.frames("clip.py", "0s", tmp_path)
+    v.frames("clip.py", "0s", tmp_path, renderer="cpu")
+    assert calls == ["skia-cpu", "cpu"]
 
 
 def test_script_arguments_reach_the_script(tmp_path):
@@ -232,3 +366,9 @@ def test_the_loaded_extension_renders_and_publishes_a_frame():
         attachment = vis.Attachment.get(result.attachment_ids[0])
         assert attachment.label == "clip 0s"
         assert attachment.read().startswith(b"\x89PNG\r\n\x1a\n")
+        assert {"gif", "flicker"} <= tools.keys()
+        if shutil.which("ffmpeg"):
+            animation = tools["gif"]("clip.py", "clip.gif", width=160)
+            assert animation.rendered.width == 160
+            assert vis.Attachment.get(animation.attachment_id).read().startswith(b"GIF89a")
+            assert tools["flicker"]("clip.gif").checked_frames == 15

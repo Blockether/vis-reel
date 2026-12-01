@@ -29,7 +29,17 @@ await reel.frames("videos/intro.py", "0s,25%,50%,end")          # PNGs, attached
 await reel.strip("videos/intro.py")                            # 12 frames on one sheet
 await reel.inspect("videos/intro.py")                          # missing media, clipped text
 await reel.render("videos/intro.py", "out/intro.mp4", draft=True)
+await reel.gif("videos/intro.py", "out/intro.gif", width=960)   # silent loop, 15 fps
+await reel.flicker("out/intro.gif")                           # flashes and possible dropouts
 ```
+
+GIF export and flicker checks need `ffmpeg` 5.1 or later on PATH. GIFs use one palette and full opaque
+frames. Width defaults to the video's width. GIFs and PNG frame dumps use Skia by default
+to avoid dropped static groups in the CPU renderer.
+
+`reel.flicker` accepts a GIF, MP4 or Python script. It flags brief changes that reverse
+in the next frame and large regions that briefly flatten to one color. It checks decoded
+frames, not viewer playback; intentional flashes can also be flagged.
 
 Use `doc("reel.guide")` in Vis to read the full guide to writing a video script.
 

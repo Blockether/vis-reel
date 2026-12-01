@@ -13,7 +13,7 @@ from blockether import vis
 from blockether.vis import activity
 
 import vis_reel as core
-from vis_reel import FrameShot, Inspection, Rendered, Timeline
+from vis_reel import Flicker, FrameShot, Gif, Inspection, Rendered, Timeline
 
 MAX_ATTACHED_FRAMES = 8
 MAX_ATTACHED_VIDEO_BYTES = 64 * 1024 * 1024
@@ -35,6 +35,15 @@ class Frames:
 class Video:
     rendered: Rendered
     attachment_id: Annotated[str | None, "The attached video, when it is small enough"] = None
+
+    def __str__(self) -> str:
+        return str(self.rendered)
+
+
+@dataclass(frozen=True)
+class Animation:
+    rendered: Gif
+    attachment_id: Annotated[str | None, "The attached GIF, when it is small enough"] = None
 
     def __str__(self) -> str:
         return str(self.rendered)
@@ -119,6 +128,17 @@ def _render_activity(*, phase, result, **_):
     return activity.ActivityPresentation("Render video", str(result.rendered), content)
 
 
+def _gif_activity(*, phase, result, **_):
+    if phase != "success":
+        return None
+    content = (
+        (activity.ActivityImage(result.attachment_id, Path(result.rendered.output).name),)
+        if result.attachment_id
+        else ()
+    )
+    return activity.ActivityPresentation("Render GIF", str(result.rendered), content)
+
+
 def _inspect_activity(*, phase, result, **_):
     if phase != "success":
         return None
@@ -171,8 +191,9 @@ class Reel:
     `script` paths are relative to the workspace. Each call runs the script in a new
     process with `python`, else `$FFRAMES_PYTHON`, else the nearest `.venv` above the
     script that has fframes, else the interpreter of this extension, which has fframes. `script_args` go to the script's own arguments (for example
-    `["--slug", "Ada"]`). `renderer` is "cpu", "skia-cpu" or "gpu" (default: the
-    video's own). A failed script raises `FFramesError` with the fframes error or the
+    `["--slug", "Ada"]`). `renderer` is "cpu", "skia-cpu" or "gpu". GIF and PNG frame dumps
+    default to Skia to avoid dropped static groups; normal renders keep the video's default.
+    A failed script raises `FFramesError` with the fframes error or the
     end of the traceback. See `doc("reel.guide")` for the video guide.
     """
 
@@ -199,6 +220,13 @@ class Reel:
            `await reel.inspect("videos/intro.py")`.
         5. Render: `await reel.render("videos/intro.py", "out/intro.mp4")`. Use `draft=True`
            or `range="2s..4s"` while you iterate.
+        6. For a silent looping GIF, use `await reel.gif("videos/intro.py", "out/intro.gif", width=960)`.
+           GIFs use Skia, one palette and full opaque frames. `fps` defaults to 15 and
+           `width` to the video's width; smaller GIFs take less space.
+        7. Check a GIF, MP4 or script with `await reel.flicker("out/intro.gif")`.
+           It reports frame indices for brief flashes and possible element dropouts. Look at
+           flagged frames to tell intentional motion from errors. Both tools need `ffmpeg` 5.1 or
+           later on PATH.
 
         ## The video object
 
@@ -351,7 +379,8 @@ class Reel:
         """Render single frames to PNG and report problems in them (clipped text, missing media).
 
         Use it to look at the result before a full render. Without `output_dir`, PNGs go to
-        a scratch directory. At most 8 frames are attached.
+        a scratch directory. At most 8 frames are attached. Defaults to Skia to avoid
+        dropped static groups in the CPU renderer.
         """
         path = _path(script)
         out = _path(output_dir) if output_dir else _scratch(path, "frames")
@@ -399,6 +428,59 @@ class Reel:
                 rendered.output, label=Path(rendered.output).name, audience="user"
             ).id
         return Video(rendered, aid)
+
+    @ext.method(
+        tag="mutation", activity=activity.Activity(label="Render GIF", render=_gif_activity)
+    )
+    def gif(
+        self,
+        script: str,
+        output: Annotated[str, "GIF file to write"],
+        *,
+        fps: Annotated[int, "Frames per second, from 1 to 50"] = 15,
+        width: Annotated[int | None, "Width in pixels; defaults to the script's width"] = None,
+        renderer: str | None = None,
+        script_args: list[str] | None = None,
+        python: str | None = None,
+        timeout_s: float = 3600.0,
+        attach: Annotated[bool, "Attach the GIF if it is at most 64 MiB"] = True,
+    ) -> Animation:
+        """Write a silent looping GIF with one palette and full opaque frames.
+
+        Requires `ffmpeg` on PATH. The default Skia renderer avoids dropped static groups.
+        """
+        opts = _opts(script_args, renderer, None, python, timeout_s)
+        opts.pop("scale")
+        rendered = core.gif(_path(script), _path(output), fps=fps, width=width, **opts)
+        aid = None
+        if attach and rendered.size_bytes <= MAX_ATTACHED_VIDEO_BYTES:
+            aid = vis.Attachment.publish(
+                rendered.output, label=Path(rendered.output).name, audience="user"
+            ).id
+        return Animation(rendered, aid)
+
+    @ext.method(tag="verification", activity=activity.Activity(label="Check video for flicker"))
+    def flicker(
+        self,
+        path: Annotated[str, "GIF, MP4 or fframes Python script"],
+        *,
+        threshold_pct: Annotated[float, "Minimum percentage of pixels that flash"] = 0.25,
+        vanished_pct: Annotated[float, "Minimum percentage of pixels in flattened tiles"] = 5.0,
+        renderer: str | None = None,
+        script_args: list[str] | None = None,
+        python: str | None = None,
+        timeout_s: float = 3600.0,
+    ) -> Flicker:
+        """Find one-frame flashes and possible element dropouts. Requires `ffmpeg` on PATH.
+
+        Compare each frame to its neighbors at reduced resolution. Review flagged frames:
+        intentional flashes can also match. Checks the file's frames, not viewer playback.
+        """
+        opts = _opts(script_args, renderer, None, python, timeout_s)
+        opts.pop("scale")
+        return core.flicker(
+            _path(path), threshold_pct=threshold_pct, vanished_pct=vanished_pct, **opts
+        )
 
     @ext.method(
         tag="verification",

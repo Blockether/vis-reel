@@ -12,15 +12,22 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
 
 __all__ = [
     "FFramesError",
+    "Flicker",
+    "FlickerFrame",
     "FrameShot",
+    "Gif",
     "Inspection",
     "Rendered",
     "Strip",
@@ -28,6 +35,8 @@ __all__ = [
     "find_python",
     "own_python",
     "has_fframes",
+    "flicker",
+    "gif",
     "frames",
     "inspect",
     "new",
@@ -91,6 +100,36 @@ class Rendered:
             f"{self.elapsed_seconds:.2f} s ({self.frames_per_second:.0f} frames/s), "
             f"{self.size_bytes / 1_000_000:.2f} MB"
         )
+
+
+@dataclass(frozen=True)
+class Gif:
+    output: Annotated[str, "The GIF file"]
+    frames: int
+    fps: int
+    width: int
+    height: int
+    elapsed_seconds: float
+    size_bytes: int
+
+    def __str__(self) -> str:
+        return (
+            f"{self.output}: {self.frames} frames {self.width}x{self.height} at {self.fps} fps, "
+            f"{self.size_bytes / 1_000_000:.2f} MB"
+        )
+
+
+@dataclass(frozen=True)
+class FlickerFrame:
+    frame: Annotated[int, "Zero-based frame index"]
+    percent: Annotated[float, "Percentage of analyzed pixels"]
+
+
+@dataclass(frozen=True)
+class Flicker:
+    checked_frames: Annotated[int, "Decoded frames; only interior frames have two neighbors"]
+    flicker_frames: tuple[FlickerFrame, ...]
+    vanished_frames: Annotated[tuple[FlickerFrame, ...], "Possible brief element dropouts"]
 
 
 @dataclass(frozen=True)
@@ -250,10 +289,17 @@ def timeline(script: str | os.PathLike[str], **kw: Any) -> Timeline:
 
 
 def frames(
-    script: str | os.PathLike[str], at: str, output_dir: str | os.PathLike[str], **kw: Any
+    script: str | os.PathLike[str],
+    at: str,
+    output_dir: str | os.PathLike[str],
+    *,
+    renderer: str | None = None,
+    **kw: Any,
 ) -> tuple[FrameShot, ...]:
-    """Render single frames to PNG. ``at``: comma-separated time specs (``0s,50%,Intro``)."""
-    d = run_json(script, ["frame", at, "-o", str(output_dir)], **kw)
+    """Render comma-separated time specs to PNG. Skia avoids dropped static groups."""
+    d = run_json(
+        script, ["frame", at, "-o", str(output_dir)], renderer=renderer or "skia-cpu", **kw
+    )
     return tuple(
         FrameShot(
             spec=f["spec"],
@@ -295,6 +341,278 @@ def render(
         frames_per_second=count / elapsed if elapsed > 0 else 0.0,
         size_bytes=Path(d["output"]).stat().st_size,
     )
+
+
+def _ffmpeg() -> str:
+    binary = shutil.which("ffmpeg")
+    if binary is None:
+        raise FFramesError("GIF export and flicker checks need ffmpeg on PATH")
+    return binary
+
+
+def _encode(binary: str, args: list[str], timeout_s: float) -> None:
+    try:
+        done = subprocess.run(
+            [binary, "-v", "error", "-nostdin", "-y", *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise FFramesError(f"ffmpeg did not finish in {timeout_s:g} s") from e
+    if done.returncode:
+        raise FFramesError(done.stderr.strip() or f"ffmpeg exited with {done.returncode}")
+
+
+def _dump_frames(
+    script: str | os.PathLike[str], output_dir: Path, indices: Sequence[int], **kw: Any
+) -> None:
+    """Write a numbered sequence; keep each CLI argument below Windows' command limit."""
+    previous: int | None = None
+    for start in range(0, len(indices), 512):
+        batch = indices[start : start + 512]
+        distinct = list(dict.fromkeys(batch))
+        at = ",".join(f"{i}f" for i in distinct)
+        shots = {shot.frame: shot for shot in frames(script, at, output_dir, **kw)}
+        for n, index in enumerate(batch, start):
+            target = output_dir / f"frame_{n:08d}.png"
+            if index == previous:
+                shutil.copyfile(output_dir / f"frame_{n - 1:08d}.png", target)
+            else:
+                Path(shots[index].path).replace(target)
+            previous = index
+        # When a repeated source frame straddles two batches, its newly rendered file is unused.
+        for shot in shots.values():
+            Path(shot.path).unlink(missing_ok=True)
+
+
+def gif(
+    script: str | os.PathLike[str],
+    output: str | os.PathLike[str],
+    *,
+    fps: int = 15,
+    width: int | None = None,
+    renderer: str | None = None,
+    timeout_s: float = 3600,
+    **kw: Any,
+) -> Gif:
+    """Render a silent looping GIF; use Skia to avoid the CPU renderer dropping static groups.
+
+    One palette, no dithering, and full opaque frames avoid palette changes and patch
+    compositing in the viewer. Width defaults to the script's width. Requires ffmpeg.
+    """
+    target = Path(output).expanduser().resolve()
+    if target.suffix.lower() != ".gif":
+        raise ValueError("GIF output must end in .gif")
+    if not 1 <= fps <= 50:
+        raise ValueError("GIF fps must be between 1 and 50 (GIF delays are in centiseconds)")
+    if width is not None and not 1 <= width <= 65535:
+        raise ValueError("GIF width must be between 1 and 65535")
+    binary = _ffmpeg()
+    started = time.monotonic()
+    t = timeline(script, timeout_s=timeout_s, **kw)
+    width = t.width if width is None else width
+    height = max(1, round(t.height * width / t.width))
+    if max(width, height) > 65535:
+        raise ValueError("GIF dimensions must be at most 65535 pixels")
+    count = (t.duration_frames * fps + t.fps - 1) // t.fps
+    indices = [i * t.fps // fps for i in range(count)]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        tempfile.TemporaryDirectory(prefix="vis-reel-frames-") as scratch,
+        tempfile.TemporaryDirectory(prefix=".vis-reel-gif-", dir=target.parent) as staging,
+    ):
+        folder = Path(scratch)
+        _dump_frames(
+            script,
+            folder,
+            indices,
+            renderer=renderer,
+            scale=width / t.width,
+            timeout_s=timeout_s,
+            **kw,
+        )
+        # fframes rounds rendered dimensions to even values; GIF supports odd dimensions.
+        rgb = f"scale={width}:{height},format=rgb24"
+        source = ["-framerate", str(fps), "-i", str(folder / "frame_%08d.png")]
+        palette = str(folder / "palette.png")
+        _encode(
+            binary,
+            [
+                *source,
+                "-vf",
+                f"{rgb},palettegen=max_colors=128:stats_mode=full:reserve_transparent=0",
+                "-frames:v",
+                "1",
+                palette,
+            ],
+            timeout_s,
+        )
+        encoded = Path(staging) / "out.gif"
+        _encode(
+            binary,
+            [
+                *source,
+                "-i",
+                palette,
+                "-lavfi",
+                f"[0:v]{rgb}[opaque];[opaque][1:v]paletteuse=dither=none",
+                "-gifflags",
+                "-offsetting-transdiff",
+                "-loop",
+                "0",
+                str(encoded),
+            ],
+            timeout_s,
+        )
+        encoded.replace(target)
+    return Gif(
+        str(target),
+        count,
+        fps,
+        width,
+        height,
+        time.monotonic() - started,
+        target.stat().st_size,
+    )
+
+
+def _ppm_frames(path: Path) -> Iterator[tuple[int, int, bytes]]:
+    """Read FFmpeg's P6 RGB frames without holding the whole clip in memory."""
+    with path.open("rb") as stream:
+        while magic := stream.readline():
+            if magic != b"P6\n":
+                raise FFramesError("ffmpeg did not produce RGB frames")
+            width, height = (int(n) for n in stream.readline().split())
+            if stream.readline() != b"255\n":
+                raise FFramesError("ffmpeg did not produce 8-bit RGB frames")
+            colors = stream.read(width * height * 3)
+            if len(colors) != width * height * 3:
+                raise FFramesError("ffmpeg produced an incomplete RGB frame")
+            yield width, height, colors
+
+
+def _flicker_pixels(
+    before: bytes, current: bytes, after: bytes, width: int, height: int
+) -> tuple[float, float]:
+    """Percentage of A–B–A pixels and of pixels in dense, flattened 12x12 tiles."""
+    if before == current or current == after:
+        return 0.0, 0.0
+    tile = 12
+    cols, rows = (width + tile - 1) // tile, (height + tile - 1) // tile
+    counts = [0] * (cols * rows)
+    # A missing group often leaves a flat background in its place. Keep channel bounds
+    # of the changed pixels per tile, so moving textured regions are less likely to match.
+    lows = [[255, 255, 255] for _ in counts]
+    highs = [[0, 0, 0] for _ in counts]
+    stride = width * 3
+    for y in range(height):
+        start = y * stride
+        end = start + stride
+        a, b, c = before[start:end], current[start:end], after[start:end]
+        if a == b or b == c:
+            continue
+        row = y // tile * cols
+        for i in range(0, stride, 3):
+            if b[i : i + 3] == c[i : i + 3]:
+                continue
+            if (
+                abs(a[i] - b[i]) + abs(a[i + 1] - b[i + 1]) + abs(a[i + 2] - b[i + 2]) > 24
+                and abs(a[i] - c[i]) + abs(a[i + 1] - c[i + 1]) + abs(a[i + 2] - c[i + 2]) <= 12
+            ):
+                k = row + i // (3 * tile)
+                counts[k] += 1
+                for channel in range(3):
+                    value = b[i + channel]
+                    lows[k][channel] = min(lows[k][channel], value)
+                    highs[k][channel] = max(highs[k][channel], value)
+    dense = 0
+    for k, count in enumerate(counts):
+        area = min(tile, width - k % cols * tile) * min(tile, height - k // cols * tile)
+        if count >= area * 0.75 and sum(hi - lo for lo, hi in zip(lows[k], highs[k])) <= 24:
+            dense += count
+    size = width * height
+    return 100 * sum(counts) / size, 100 * dense / size
+
+
+def flicker(
+    path: str | os.PathLike[str],
+    *,
+    renderer: str | None = None,
+    timeout_s: float = 3600,
+    threshold_pct: float = 0.25,
+    vanished_pct: float = 5.0,
+    **kw: Any,
+) -> Flicker:
+    """Check every frame of a GIF, MP4, or script, downsampled to at most 320 pixels per side.
+
+    A–B–A counts pixels that change and return on the next frame. A possible vanished
+    region is a large share of such pixels replaced by nearly flat color. Intentional
+    flashes can also trigger it; persistent changes and loop seams are not checked.
+    """
+    if not 0 < threshold_pct <= 100 or not 0 < vanished_pct <= 100:
+        raise ValueError("flicker thresholds must be between 0 (exclusive) and 100")
+    path = Path(path).expanduser()
+    cwd = kw.get("cwd")
+    if cwd is not None and not path.is_absolute():
+        path = Path(cwd) / path
+    path = path.resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"no video or script at {path}")
+    binary = _ffmpeg()
+    with tempfile.TemporaryDirectory(prefix="vis-reel-flicker-") as scratch:
+        folder = Path(scratch)
+        if path.suffix.lower() == ".py":
+            t = timeline(path, timeout_s=timeout_s, **kw)
+            _dump_frames(
+                path,
+                folder,
+                range(t.duration_frames),
+                renderer=renderer,
+                scale=min(1.0, 320 / max(t.width, t.height)),
+                timeout_s=timeout_s,
+                **kw,
+            )
+            source = ["-i", str(folder / "frame_%08d.png")]
+        elif path.suffix.lower() in {".gif", ".mp4"}:
+            source = ["-i", str(path)]
+        else:
+            raise ValueError("flicker checks support .gif, .mp4 and .py files")
+        rgb = folder / "frames.ppm"
+        _encode(
+            binary,
+            [
+                *source,
+                "-map",
+                "0:v:0",
+                "-vf",
+                "scale=min(iw\\,320):min(ih\\,320):force_original_aspect_ratio=decrease",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "ppm",
+                "-f",
+                "image2pipe",
+                str(rgb),
+            ],
+            timeout_s,
+        )
+        flashes = []
+        vanished = []
+        before = current = b""
+        checked = 0
+        for width, height, after in _ppm_frames(rgb):
+            if checked >= 2:
+                if len(before) != len(after) or len(current) != len(after):
+                    raise FFramesError("frame size changed during the flicker check")
+                flash, flat = _flicker_pixels(before, current, after, width, height)
+                if flash >= threshold_pct:
+                    flashes.append(FlickerFrame(checked - 1, flash))
+                if flat >= vanished_pct:
+                    vanished.append(FlickerFrame(checked - 1, flat))
+            before, current = current, after
+            checked += 1
+    return Flicker(checked, tuple(flashes), tuple(vanished))
 
 
 def inspect(script: str | os.PathLike[str], **kw: Any) -> Inspection:
