@@ -34,8 +34,8 @@ await reel.flicker("out/intro.gif")                           # flashes and poss
 ```
 
 GIF export and flicker checks need `ffmpeg` 5.1 or later on PATH. GIFs use one palette and full opaque
-frames. Width defaults to the video's width. GIFs and PNG frame dumps use Skia by default
-to avoid dropped static groups in the CPU renderer.
+frames. Width defaults to the video's width. GIFs and PNG frame dumps keep Skia as the
+default so scripts using older fframes wheels avoid the CPU static-group dropout bug.
 
 `reel.flicker` accepts a GIF, MP4 or Python script. It flags brief changes that reverse
 in the next frame and large regions that briefly flatten to one color. It checks decoded
@@ -55,4 +55,4 @@ uv run --with pytest pytest tests -q
 uv run --with ruff ruff format . && uv run --with ruff ruff check .
 ```
 
-A `v*` tag that matches the version in `pyproject.toml` and `extension.py` publishes a release.
+See [RELEASING.md](RELEASING.md) to publish a release or check a GIF before posting.

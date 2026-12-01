@@ -178,7 +178,7 @@ Start with `reel.new`, then write the video. Run `reel.frames` and look at the a
 ext = vis.Extension(
     name="vis-reel",
     description="Make videos in Python with fframes: scaffold, inspect, render frames and video.",
-    version="0.2.0",
+    version="0.3.0",
     alias="reel",
     prompt=PROMPT,
     env=("FFRAMES_PYTHON", "TMPDIR"),
@@ -447,7 +447,8 @@ class Reel:
     ) -> Animation:
         """Write a silent looping GIF with one palette and full opaque frames.
 
-        Requires `ffmpeg` on PATH. The default Skia renderer avoids dropped static groups.
+        Requires `ffmpeg` on PATH. Skia is the default so scripts using an older
+        external fframes interpreter also avoid the CPU static-group dropout bug.
         """
         opts = _opts(script_args, renderer, None, python, timeout_s)
         opts.pop("scale")

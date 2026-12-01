@@ -396,7 +396,7 @@ def gif(
     timeout_s: float = 3600,
     **kw: Any,
 ) -> Gif:
-    """Render a silent looping GIF; use Skia to avoid the CPU renderer dropping static groups.
+    """Render a silent looping GIF. Skia is the default for older external fframes wheels.
 
     One palette, no dithering, and full opaque frames avoid palette changes and patch
     compositing in the viewer. Width defaults to the script's width. Requires ffmpeg.
