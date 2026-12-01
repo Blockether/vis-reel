@@ -6,6 +6,8 @@ of fframes renders the frames in parallel and encodes them; Python only fills in
 
 ## Install
 
+Requires Vis (`vis-agent`) 0.8.0 or newer and Python 3.12 or newer.
+
 ```bash
 vis-agent extension install 'blockether/vis-reel' --global --trust
 ```
@@ -33,9 +35,8 @@ await reel.gif("videos/intro.py", "out/intro.gif", width=960)   # silent loop, 1
 await reel.flicker("out/intro.gif")                           # flashes and possible dropouts
 ```
 
-GIF export and flicker checks need `ffmpeg` 5.1 or later on PATH. GIFs use one palette and full opaque
-frames. Width defaults to the video's width. GIFs and PNG frame dumps keep Skia as the
-default so scripts using older fframes wheels avoid the CPU static-group dropout bug.
+GIF export and flicker checks need FFmpeg 5.1 or newer on PATH. A GIF uses one palette and full
+opaque frames, and its width defaults to the width of the video.
 
 `reel.flicker` accepts a GIF, MP4 or Python script. It flags brief changes that reverse
 in the next frame and large regions that briefly flatten to one color. It checks decoded
@@ -46,6 +47,29 @@ Use `doc("reel.guide")` in Vis to read the full guide to writing a video script.
 A video script is a Python file that ends with `fframes.cli(video)`. Each tool runs it in a new
 process with the first interpreter of: the `python=` argument, `$FFRAMES_PYTHON`, the nearest
 `.venv` above the script that has `fframes` installed, then the interpreter of this extension.
+
+## From your code
+
+`py3` calls the tools as `await reel.render("videos/intro.py", "out/intro.mp4")`. The SDK calls are synchronous and work inside a Vis extension callback:
+
+```python
+from blockether import vis
+
+
+class Promo:
+    """Render the promo videos of one release."""
+
+    def render(self, script: str, out: str) -> tuple[str, float]:
+        """Render a draft and return the file and its frames per second."""
+        video = vis.tools.reel.render(script, out, draft=True)
+        return video.rendered.output, video.rendered.frames_per_second
+
+
+ext = vis.Extension("promo", description="Promo videos of a release.")
+ext.expose(Promo(), name="promo")
+```
+
+`vis.tools.reel` raises `vis.errors.NoCall` in code that Vis does not call, and `vis.errors.NotBound` outside Vis.
 
 ## Development
 
