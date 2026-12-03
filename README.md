@@ -6,13 +6,14 @@ of fframes renders the frames in parallel and encodes them; Python only fills in
 
 ## Install
 
-Requires Vis (`vis-agent`) 0.8.0 or newer and Python 3.12 or newer.
+With Python, use Vis 0.8.0 or newer and Python 3.12 or newer.
+For Babashka, use a Vis version that supports Babashka extensions and jailed shell calls.
 
 ```bash
 vis-agent extension install 'blockether/vis-reel' --global --trust
 ```
 
-Vis installs the prebuilt [fframes wheel](https://github.com/Blockether/fframes-python/releases)
+For the Python runtime, Vis installs the prebuilt [fframes wheel](https://github.com/Blockether/fframes-python/releases)
 of your platform with the extension. It holds its own FFmpeg and codec libraries:
 
 | Platform | Requirement |
@@ -21,6 +22,16 @@ of your platform with the extension. It holds its own FFmpeg and codec libraries
 | Windows x64 | Windows 10 or later |
 | Linux x86_64 | glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36) |
 | Linux arm64 | glibc 2.35 or later |
+
+## Runtimes
+
+Use `vis-agent set runtime python` or `vis-agent set runtime babashka` to set the default.
+Vis installs and loads only the implementation for the agent runtime.
+The video script stays in Python in both runtimes.
+
+Babashka does not use Vis Python. It uses `:python`, `FFRAMES_PYTHON`, or the nearest
+`.venv` with `fframes`, in that order. If none is set or found, it uses `uv` on PATH
+to install the pinned wheel. Use `(reel/guide)` for Babashka examples.
 
 ## Tools
 
@@ -44,8 +55,8 @@ frames, not viewer playback; intentional flashes can also be flagged.
 
 Use `doc("reel.guide")` in Vis to read the full guide to writing a video script.
 
-A video script is a Python file that ends with `fframes.cli(video)`. Each tool runs it in a new
-process with the first interpreter of: the `python=` argument, `$FFRAMES_PYTHON`, the nearest
+A video script is a Python file that ends with `fframes.cli(video)`. In the Python runtime, each tool runs it
+in a new process with the first interpreter of: the `python=` argument, `$FFRAMES_PYTHON`, the nearest
 `.venv` above the script that has `fframes` installed, then the interpreter of this extension.
 
 ## From your code
@@ -75,8 +86,12 @@ ext.expose(Promo(), name="promo")
 
 ```bash
 uv sync
-uv run --with pytest pytest tests -q
+uv run --with pytest --with jsonschema pytest tests -q
+(cd babashka && bb test)
 uv run --with ruff ruff format . && uv run --with ruff ruff check .
 ```
+
+Set `VIS_CONTRACT_SCHEMA_DIR` to the Vis schema directory to check the contract.
+Install Babashka and FFmpeg to run the runtime comparison in pytest.
 
 See [RELEASING.md](RELEASING.md) to publish a release or check a GIF before posting.

@@ -1,0 +1,4 @@
+{:paths ["src" "resources"]
+ :tasks {test {:extra-paths ["test"]
+               :requires ([vis-reel.core-test :as test])
+               :task (test/-main)}}}

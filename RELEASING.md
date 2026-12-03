@@ -1,14 +1,15 @@
 # Releasing vis-reel
 
-1. If updating the engine, follow [fframes-python's release guide](https://github.com/Blockether/fframes-python/blob/main/RELEASING.md). Wait for the release to have wheels for macOS arm64, Linux x86_64 and aarch64, and Windows x64. Copy all four wheel URLs into `pyproject.toml`, keeping their platform markers.
-2. Set the same version in `pyproject.toml` and `extension.py`. Update the lockfile and run the CI checks. Install FFmpeg 5.1 or later on `PATH` so the GIF tests run rather than skip.
+1. If updating the engine, follow [fframes-python's release guide](https://github.com/Blockether/fframes-python/blob/main/RELEASING.md). Wait for the release to have wheels for macOS arm64, Linux x86_64 and aarch64, and Windows x64. Copy all four wheel URLs into `pyproject.toml`, keeping their platform markers. Set the same `fframes-version` in `babashka/src/vis_reel/core.clj`.
+2. Set the same version in `pyproject.toml`, `extension.py`, and `vis-extension.json`. Update the lockfile and run the CI checks. Install FFmpeg 5.1 or later on `PATH` so the GIF tests run rather than skip.
 
    ```bash
    uv lock
    uv sync --locked
    uv run --with ruff ruff format --check .
    uv run --with ruff ruff check .
-   uv run --with pytest pytest tests -q
+   uv run --with pytest --with jsonschema pytest tests -q
+   (cd babashka && bb test)
    git diff --check
    ```
 
