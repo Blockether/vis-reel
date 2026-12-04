@@ -1,6 +1,5 @@
 """End-to-end tests: each call runs a real fframes script in a new process."""
 
-import importlib.util
 import shutil
 import struct
 import subprocess
@@ -9,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from blockether import vis
-from blockether.vis._declare import discover
 
 import vis_reel as v
 
@@ -348,17 +346,8 @@ def test_find_python_takes_the_environment_of_its_own_fframes(tmp_path, monkeypa
     assert Path(v.find_python(script)) == python
 
 
-def test_the_loaded_extension_renders_and_publishes_a_frame():
-    path = Path(__file__).resolve().parents[1] / "extension.py"
-    spec = importlib.util.spec_from_file_location("reel_extension", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    try:
-        spec.loader.exec_module(module)
-        declaration = discover(module).to_declaration()
-    finally:
-        del sys.modules[spec.name]
-    tools = {item["name"]: item["fn"] for item in declaration["symbols"][0]["methods"]}
+def test_the_loaded_extension_renders_and_publishes_a_frame(bound_entry):
+    _, tools = bound_entry
     with vis.testing.LocalBackend() as backend, backend.bind(session_id="reel", call=object()):
         script = tools["new"]("clip.py", width=320, height=180, duration=1)
         assert Path(script) == vis.context.workspace_root() / "clip.py"

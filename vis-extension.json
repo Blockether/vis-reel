@@ -5,772 +5,11 @@
   "description": "Make videos in Python with fframes: scaffold, inspect, render frames and video.",
   "category": "tools",
   "alias": "reel",
-  "prompts": {
-    "babashka": "Use `reel` to make a video in one Python file with `fframes`.\nBefore the first video in this session, read the full guide with `(reel/guide)`.\nStart with `(reel/new \"videos/intro.py\")`, then write the video. Run `(reel/frames \"videos/intro.py\")` and look at the attached PNGs. Fix the findings. Check the motion with `(reel/strip \"videos/intro.py\")` and run `(reel/inspect \"videos/intro.py\")`. Then run `(reel/render \"videos/intro.py\")`.\n",
-    "python": "Use `reel` to make a video in one Python file with `fframes`.\nBefore the first video in this session, read the full guide with `doc(\"reel.guide\")`.\nStart with `reel.new`, then write the video. Run `reel.frames` and look at the attached PNGs. Fix the findings. Check the motion with `reel.strip` and run `reel.inspect`. Then run `reel.render`.\n"
-  },
   "env": [
     "FFRAMES_PYTHON",
     "TMPDIR"
   ],
-  "tools": [
-    {
-      "doc": "# Make a video with fframes (`reel`)\n\nA video is one Python file. It builds templates and timelines once, has a video\nclass with a `render_frame` method, and ends with `fframes.cli(video)`. The Rust\nengine renders the frames in parallel and encodes them. Python only fills in values.\n\n## Procedure\n\nThe tools run each script in a new process with the first interpreter of: the `python=`\nargument, `$FFRAMES_PYTHON`, the nearest `.venv` above the script that has the `fframes`\npackage, then the interpreter of this extension, which has `fframes` installed.\n\n1. Start from `await reel.new(\"videos/intro.py\", title=\"...\", duration=8)`, or from\n   an example in the fframes-python repository (`examples/`).\n2. Write the video (rules below).\n3. Look at it: `await reel.frames(\"videos/intro.py\", \"0s,25%,50%,end\")`. The PNGs\n   are attached, so look at them. Fix each finding (clipped text, missing media).\n4. Check the motion: `await reel.strip(\"videos/intro.py\")`, then\n   `await reel.inspect(\"videos/intro.py\")`.\n5. Render: `await reel.render(\"videos/intro.py\", \"out/intro.mp4\")`. Use `draft=True`\n   or `range=\"2s..4s\"` while you iterate.\n6. For a silent looping GIF, use `await reel.gif(\"videos/intro.py\", \"out/intro.gif\", width=960)`.\n   GIFs use Skia, one palette and full opaque frames. `fps` defaults to 15 and\n   `width` to the video's width; smaller GIFs take less space.\n7. Check a GIF, MP4 or script with `await reel.flicker(\"out/intro.gif\")`.\n   It reports frame indices for brief flashes and possible element dropouts. Look at\n   flagged frames to tell intentional motion from errors. Both tools need `ffmpeg` 5.1 or\n   later on PATH.\n\n## The video object\n\n```python\nimport sys\nimport fframes as ff\nfrom fframes import Color, Easing, Transform\n\nFADE = ff.timeline(((0, 1), 0.0, 1.0, Easing.EASE_OUT))  # built once\nSLIDE = ff.timeline(((0.5, 1.5), Transform.translate(-400, 0), Transform.translate(0, 0)))\nFRAME = ff.template(\"\"\"\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\" width=\"{width}\" height=\"{height}\">\n  <rect width=\"1920\" height=\"1080\" fill=\"#0f172a\"/>\n  <text x=\"960\" y=\"540\" text-anchor=\"middle\" font-size=\"120\" fill=\"#fff\"\n        opacity=\"{fade}\" transform=\"{slide}\">{title}</text>\n</svg>\n\"\"\")\n\n\nclass Intro:\n    fps = 30  # default 30\n    width, height = 1920, 1080\n    duration = 4.0  # seconds, ff.Duration.frames(n), ff.Duration.from_audio(f) or None (auto)\n    audio = [ff.AudioTrack(\"music.mp3\").fade_out(1.0)]  # optional\n    background_color = \"#000\"  # optional\n\n    def render_frame(self, frame: ff.Frame, ctx: ff.Context) -> ff.Svgr:\n        return FRAME(\n            width=ctx.width,\n            height=ctx.height,\n            fade=frame.animate(FADE),\n            slide=frame.animate(SLIDE),\n            title=\"Hello\",\n        )\n\n\nif __name__ == \"__main__\":\n    sys.exit(ff.cli(Intro(), media=ff.Media(\"media\")))\n```\n\n- **Scenes**: instead of `render_frame`, give the video `scenes = [A(), B()]`. Each\n  scene has `duration`, `render_frame(frame, ctx)` and optionally `name` (default: the\n  class name, used in time specs such as `Intro@1s`), `audio` and `overlap` (seconds\n  shared with the next scene, or `(previous, next)`). A video with scenes can omit\n  `duration`: it is then the sum of the scenes. In a scene,\n  `frame.index` and `frame.seconds` count from the scene start; `frame.into_global()`\n  gives the video time.\n- **Media**: `ff.Media(\"media\", ...)` loads images, audio, video, subtitles, Lottie and\n  fonts from folders once. Refer to files by name: `<image href=\"{img}\"/>` with\n  `img=ctx.image(\"logo.png\")`, `ff.AudioTrack(\"voice.wav\")`.\n- **Own CLI arguments**: parse them with `argparse` and `parse_known_args()`, then pass\n  `[sys.argv[0], *rest]` as `ff.cli(video, argv)`.\n\n## Templates\n\n- `ff.template(markup)` parses SVG once. `{name}` holes fill attribute values or whole\n  child nodes. A hole value can be a number, a string, a `Color`, a `Transform`, a\n  `Path`, an `Image`, another `Svgr`, a list of them, or `None` (drops the attribute).\n- `ff.svgr(markup, **values)` is a one-shot template; prefer `ff.template` in\n  `render_frame`. Lists of `Svgr` join, `Svgr.concat(items)` too.\n- Supported: the SVG elements of resvg (shapes, paths, text, gradients, filters,\n  masks, clip paths, images). Static `style=\"...\"` becomes attributes.\n\n## Animation\n\n- `ff.timeline(*keyframes)`: each keyframe is `(at, from, to[, easing])`. `at` is a\n  start second (the tween ends at the next keyframe) or `(start, end)`. Values are\n  numbers, tuples, colors (`Color` or CSS strings) or `Transform`s. Easing:\n  `Easing.LINEAR`, `EASE_IN`, `EASE_OUT`, `EASE_IN_OUT`, `Easing.cubic_bezier(...)`,\n  `Easing.spring(mass, stiffness, damping)`, or the names `\"ease-out\"` etc.\n- `frame.animate(tl)` gives the value at this frame; `frame.animate_loop(tl)` repeats it.\n- `Transform(translate=(x, y), rotate=deg, scale=s, skew=(x, y))`, `Transform.translate(x, y)`.\n  Like SVG, rotation and scale turn around the point (0, 0): use\n  `Transform(rotate=(deg, (cx, cy)))`, or put the shape at (0, 0) in a translated `<g>`.\n\n## Text, audio, video, shaders\n\n- **Fonts**: text without `font-family` uses Arial (`ff.cli(video, default_font=\"Arial\")`).\n  System fonts differ per machine: Helvetica is not found on macOS and falls back to\n  another font. Name `Arial`, or put `.ttf`/`.otf` files in a media folder, pass\n  `media=ff.Media(\"media\")` and use their family name. With `load_system_fonts=False`\n  in `ff.cli`, every machine uses the same fonts. `reel.frames` and `reel.inspect`\n  report a missing font.\n- `frame.text_width(ctx, text, family=, size=, weight=)`, `frame.text_fit(ctx, text, max_width, ...)`,\n  `frame.text_layout(ctx, text, width=, size=, align=, x=, y=)` (wrapped lines, `.svgr()`).\n- `frame.visualize_audio(ctx, \"music.mp3\", sample_size=512, smooth_level=3)` gives a spectrum\n  list; `ff.center_spectrum_low_frequencies(spectrum)` mirrors it.\n- `frame.subtitle_phrase(ctx, \"talk.srt\")`: the subtitle text at this frame.\n- `frame.video_frame(ctx, \"clip.mp4\", start_from=, speed=, looping=)` gives a `VideoFrame`\n  whose `.image` goes into `<image href>`. `ff.Clip(\"clip.mp4\", 2, 6).speed(2).image(frame, ctx)`.\n- `frame.play_lottie(ctx, \"anim.json\", x=, y=, width=, height=)` gives an `Svgr`.\n- `ff.Shader.sksl(src)` / `ff.Shader.shadertoy(src)`, built once; `shader.draw(frame, {\"color\": Color(...)})`.\n- `AudioTrack(file, start, end)` with `.volume() .fade_in() .fade_out() .offset() .pan()\n  .voice() .duck_under_voice() .normalize_lufs()`.\n\n## Speed rules\n\n- Build templates, timelines, paths and shaders at module level or in `__init__`.\n- `render_frame` only computes values and calls one template. No file reads, no image\n  decoding, no per-pixel Python.\n- Large repeated shapes: put them in the static part of the template; a static subtree\n  is built once and shared by every frame.\n- Typical speed: hundreds of 1080p frames per second on the CPU renderer. The\n  `reel.render(...)` result gives `.rendered.frames_per_second` and `.rendered.size_bytes`.\n\n## CLI\n\nEvery script has these commands: `render [-o out.mp4] [RANGE] [--draft]`, `frame SPECS -o DIR`,\n`strip -o sheet.png`, `inspect`, `timeline`, `svg SPEC`, `audio`. Global options:\n`--renderer cpu|skia-cpu|gpu`, `--scale 0.5`, `--json`. Time specs: `120f`, `3.2s`, `1:05.5`,\n`50%`, `start`, `end`, a scene name, `Intro@1.2s`, `#3`.",
-      "id": "guide",
-      "parameters": [],
-      "result": {
-        "type": "string"
-      }
-    },
-    {
-      "doc": "Size, fps, duration, scenes and audio tracks, without rendering.",
-      "id": "timeline",
-      "parameters": [
-        {
-          "name": "script",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "audio": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "duration_frames": {
-            "type": "integer"
-          },
-          "duration_seconds": {
-            "type": "number"
-          },
-          "fps": {
-            "type": "integer"
-          },
-          "height": {
-            "type": "integer"
-          },
-          "scenes": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "width": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "fps",
-          "width",
-          "height",
-          "duration_frames",
-          "duration_seconds",
-          "scenes",
-          "audio"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "doc": "Render single frames to PNG and report problems in them (clipped text, missing media).\n\nUse it to look at the result before a full render. Without `output_dir`, PNGs go to\na scratch directory. At most 8 frames are attached. Defaults to Skia to avoid\ndropped static groups in the CPU renderer.",
-      "id": "frames",
-      "parameters": [
-        {
-          "name": "script",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": "0s,50%,end",
-          "doc": "Comma-separated time specs: 0s, 2.5s, 120f, 50%, end, a scene name, Intro@1s",
-          "name": "at",
-          "required": false,
-          "type": "string"
-        },
-        {
-          "default": null,
-          "name": "output_dir",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "renderer",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "doc": "Resolution factor, for example 0.5",
-          "name": "scale",
-          "required": false,
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": true,
-          "doc": "Attach the PNGs so that you and the person see them",
-          "name": "attach",
-          "required": false,
-          "type": "boolean"
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "attachment_ids": {
-            "description": "Attached PNGs, in shot order",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "shots": {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "diagnostics": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "frame": {
-                  "type": "integer"
-                },
-                "path": {
-                  "description": "The PNG file",
-                  "type": "string"
-                },
-                "scenes": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "seconds": {
-                  "type": "number"
-                },
-                "spec": {
-                  "description": "The time spec that selected the frame",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "spec",
-                "path",
-                "frame",
-                "seconds",
-                "scenes",
-                "diagnostics"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "shots",
-          "attachment_ids"
-        ],
-        "type": "object"
-      },
-      "tag": "verification"
-    },
-    {
-      "doc": "Render and encode the video (audio mixed in). Writes `output`, replacing it.",
-      "id": "render",
-      "parameters": [
-        {
-          "name": "script",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": null,
-          "doc": "Video file; default out/<script name>.mp4 in the workspace",
-          "name": "output",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "doc": "Only this range: 10s..20s, ..5s, a scene name",
-          "name": "range",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": false,
-          "doc": "Half resolution and the fastest encoder preset",
-          "name": "draft",
-          "required": false,
-          "type": "boolean"
-        },
-        {
-          "default": null,
-          "name": "renderer",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "scale",
-          "required": false,
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": 3600.0,
-          "name": "timeout_s",
-          "required": false,
-          "type": "number"
-        },
-        {
-          "default": true,
-          "doc": "Attach the video for the person when it is at most 64 MiB",
-          "name": "attach",
-          "required": false,
-          "type": "boolean"
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "attachment_id": {
-            "description": "The attached video, when it is small enough",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "rendered": {
-            "additionalProperties": false,
-            "properties": {
-              "elapsed_seconds": {
-                "description": "Wall time of the render, encoding included",
-                "type": "number"
-              },
-              "end_frame": {
-                "description": "Exclusive",
-                "type": "integer"
-              },
-              "frames": {
-                "description": "end_frame - start_frame",
-                "type": "integer"
-              },
-              "frames_per_second": {
-                "description": "Rendering speed: frames / elapsed_seconds",
-                "type": "number"
-              },
-              "height": {
-                "type": "integer"
-              },
-              "output": {
-                "description": "The video file",
-                "type": "string"
-              },
-              "size_bytes": {
-                "description": "Size of the video file in bytes",
-                "type": "integer"
-              },
-              "start_frame": {
-                "type": "integer"
-              },
-              "width": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "output",
-              "start_frame",
-              "end_frame",
-              "width",
-              "height",
-              "elapsed_seconds",
-              "frames",
-              "frames_per_second",
-              "size_bytes"
-            ],
-            "type": "object"
-          }
-        },
-        "required": [
-          "rendered",
-          "attachment_id"
-        ],
-        "type": "object"
-      },
-      "tag": "mutation"
-    },
-    {
-      "doc": "Write a silent looping GIF with one palette and full opaque frames.\n\nRequires `ffmpeg` on PATH. Skia is the default so scripts using an older\nexternal fframes interpreter also avoid the CPU static-group dropout bug.",
-      "id": "gif",
-      "parameters": [
-        {
-          "name": "script",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "doc": "GIF file to write",
-          "name": "output",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": 15,
-          "doc": "Frames per second, from 1 to 50",
-          "name": "fps",
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "default": null,
-          "doc": "Width in pixels; defaults to the script's width",
-          "name": "width",
-          "required": false,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "renderer",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": 3600.0,
-          "name": "timeout_s",
-          "required": false,
-          "type": "number"
-        },
-        {
-          "default": true,
-          "doc": "Attach the GIF if it is at most 64 MiB",
-          "name": "attach",
-          "required": false,
-          "type": "boolean"
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "attachment_id": {
-            "description": "The attached GIF, when it is small enough",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "rendered": {
-            "additionalProperties": false,
-            "properties": {
-              "elapsed_seconds": {
-                "type": "number"
-              },
-              "fps": {
-                "type": "integer"
-              },
-              "frames": {
-                "type": "integer"
-              },
-              "height": {
-                "type": "integer"
-              },
-              "output": {
-                "description": "The GIF file",
-                "type": "string"
-              },
-              "size_bytes": {
-                "type": "integer"
-              },
-              "width": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "output",
-              "frames",
-              "fps",
-              "width",
-              "height",
-              "elapsed_seconds",
-              "size_bytes"
-            ],
-            "type": "object"
-          }
-        },
-        "required": [
-          "rendered",
-          "attachment_id"
-        ],
-        "type": "object"
-      },
-      "tag": "mutation"
-    },
-    {
-      "doc": "Find one-frame flashes and possible element dropouts. Requires `ffmpeg` on PATH.\n\nCompare each frame to its neighbors at reduced resolution. Review flagged frames:\nintentional flashes can also match. Checks the file's frames, not viewer playback.",
-      "id": "flicker",
-      "parameters": [
-        {
-          "doc": "GIF, MP4 or fframes Python script",
-          "name": "path",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": 0.25,
-          "doc": "Minimum percentage of pixels that flash",
-          "name": "threshold_pct",
-          "required": false,
-          "type": "number"
-        },
-        {
-          "default": 5.0,
-          "doc": "Minimum percentage of pixels in flattened tiles",
-          "name": "vanished_pct",
-          "required": false,
-          "type": "number"
-        },
-        {
-          "default": null,
-          "name": "renderer",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": 3600.0,
-          "name": "timeout_s",
-          "required": false,
-          "type": "number"
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "checked_frames": {
-            "description": "Decoded frames; only interior frames have two neighbors",
-            "type": "integer"
-          },
-          "flicker_frames": {
-            "items": {
-              "$ref": "#/$defs/frame_percent"
-            },
-            "type": "array"
-          },
-          "vanished_frames": {
-            "description": "Possible brief element dropouts",
-            "items": {
-              "$ref": "#/$defs/frame_percent"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "checked_frames",
-          "flicker_frames",
-          "vanished_frames"
-        ],
-        "type": "object"
-      },
-      "tag": "verification"
-    },
-    {
-      "doc": "Check sampled frames for missing media and fonts, clipped text and errors, without encoding.",
-      "id": "inspect",
-      "parameters": [
-        {
-          "name": "script",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "checked_frames": {
-            "type": "integer"
-          },
-          "findings": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "checked_frames",
-          "findings"
-        ],
-        "type": "object"
-      },
-      "tag": "verification"
-    },
-    {
-      "doc": "One PNG with 12 labelled, evenly spaced frames: review the motion of the whole video.",
-      "id": "strip",
-      "parameters": [
-        {
-          "name": "script",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": null,
-          "name": "output",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "script_args",
-          "required": false,
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        {
-          "default": null,
-          "name": "python",
-          "required": false,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        {
-          "default": true,
-          "name": "attach",
-          "required": false,
-          "type": "boolean"
-        }
-      ],
-      "result": {
-        "additionalProperties": false,
-        "properties": {
-          "attachment_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "diagnostics": {
-            "description": "Findings, each with its frame",
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "frames": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array"
-          },
-          "output": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "output",
-          "frames",
-          "attachment_id",
-          "diagnostics"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "doc": "Write a starter video script (a timeline, a template, a video class) to `path`.\n\nRefuses to overwrite a file. Returns the written path.",
-      "id": "new",
-      "parameters": [
-        {
-          "name": "path",
-          "required": true,
-          "type": "string"
-        },
-        {
-          "default": "Hello fframes",
-          "name": "title",
-          "required": false,
-          "type": "string"
-        },
-        {
-          "default": 1920,
-          "name": "width",
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "default": 1080,
-          "name": "height",
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "default": 30,
-          "name": "fps",
-          "required": false,
-          "type": "integer"
-        },
-        {
-          "default": 5.0,
-          "doc": "Seconds",
-          "name": "duration",
-          "required": false,
-          "type": "number"
-        }
-      ],
-      "result": {
-        "type": "string"
-      },
-      "tag": "mutation"
-    }
-  ],
+  "tools": [],
   "$defs": {
     "frame_percent": {
       "additionalProperties": false,
@@ -792,12 +31,819 @@
     }
   },
   "implementations": {
-    "babashka": {
-      "entry": "babashka/extension.bb",
-      "ns": "vis-reel.extension"
-    },
-    "python": {
-      "entry": "extension.py"
+    "babashka": "babashka/extension.bb#vis-reel.extension",
+    "python": "extension.py"
+  },
+  "groups": [
+    {
+      "namespace": "reel",
+      "methods": [
+        {
+          "doc": "# Make a video with fframes (`reel`)\n\nA video is one Python file. It builds templates and timelines once, has a video\nclass with a `render_frame` method, and ends with `fframes.cli(video)`. The Rust\nengine renders the frames in parallel and encodes them. Python only fills in values.\n\n## Procedure\n\nThe tools run each script in a new process with the first interpreter of: the `python=`\nargument, `$FFRAMES_PYTHON`, the nearest `.venv` above the script that has the `fframes`\npackage, then the interpreter of this extension, which has `fframes` installed.\n\n1. Start from `await reel.new(\"videos/intro.py\", title=\"...\", duration=8)`, or from\n   an example in the fframes-python repository (`examples/`).\n2. Write the video (rules below).\n3. Look at it: `await reel.frames(\"videos/intro.py\", \"0s,25%,50%,end\")`. The PNGs\n   are attached, so look at them. Fix each finding (clipped text, missing media).\n4. Check the motion: `await reel.strip(\"videos/intro.py\")`, then\n   `await reel.inspect(\"videos/intro.py\")`.\n5. Render: `await reel.render(\"videos/intro.py\", \"out/intro.mp4\")`. Use `draft=True`\n   or `range=\"2s..4s\"` while you iterate.\n6. For a silent looping GIF, use `await reel.gif(\"videos/intro.py\", \"out/intro.gif\", width=960)`.\n   GIFs use Skia, one palette and full opaque frames. `fps` defaults to 15 and\n   `width` to the video's width; smaller GIFs take less space.\n7. Check a GIF, MP4 or script with `await reel.flicker(\"out/intro.gif\")`.\n   It reports frame indices for brief flashes and possible element dropouts. Look at\n   flagged frames to tell intentional motion from errors. Both tools need `ffmpeg` 5.1 or\n   later on PATH.\n\n## The video object\n\n```python\nimport sys\nimport fframes as ff\nfrom fframes import Color, Easing, Transform\n\nFADE = ff.timeline(((0, 1), 0.0, 1.0, Easing.EASE_OUT))  # built once\nSLIDE = ff.timeline(((0.5, 1.5), Transform.translate(-400, 0), Transform.translate(0, 0)))\nFRAME = ff.template(\"\"\"\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1920 1080\" width=\"{width}\" height=\"{height}\">\n  <rect width=\"1920\" height=\"1080\" fill=\"#0f172a\"/>\n  <text x=\"960\" y=\"540\" text-anchor=\"middle\" font-size=\"120\" fill=\"#fff\"\n        opacity=\"{fade}\" transform=\"{slide}\">{title}</text>\n</svg>\n\"\"\")\n\n\nclass Intro:\n    fps = 30  # default 30\n    width, height = 1920, 1080\n    duration = 4.0  # seconds, ff.Duration.frames(n), ff.Duration.from_audio(f) or None (auto)\n    audio = [ff.AudioTrack(\"music.mp3\").fade_out(1.0)]  # optional\n    background_color = \"#000\"  # optional\n\n    def render_frame(self, frame: ff.Frame, ctx: ff.Context) -> ff.Svgr:\n        return FRAME(\n            width=ctx.width,\n            height=ctx.height,\n            fade=frame.animate(FADE),\n            slide=frame.animate(SLIDE),\n            title=\"Hello\",\n        )\n\n\nif __name__ == \"__main__\":\n    sys.exit(ff.cli(Intro(), media=ff.Media(\"media\")))\n```\n\n- **Scenes**: instead of `render_frame`, give the video `scenes = [A(), B()]`. Each\n  scene has `duration`, `render_frame(frame, ctx)` and optionally `name` (default: the\n  class name, used in time specs such as `Intro@1s`), `audio` and `overlap` (seconds\n  shared with the next scene, or `(previous, next)`). A video with scenes can omit\n  `duration`: it is then the sum of the scenes. In a scene,\n  `frame.index` and `frame.seconds` count from the scene start; `frame.into_global()`\n  gives the video time.\n- **Media**: `ff.Media(\"media\", ...)` loads images, audio, video, subtitles, Lottie and\n  fonts from folders once. Refer to files by name: `<image href=\"{img}\"/>` with\n  `img=ctx.image(\"logo.png\")`, `ff.AudioTrack(\"voice.wav\")`.\n- **Own CLI arguments**: parse them with `argparse` and `parse_known_args()`, then pass\n  `[sys.argv[0], *rest]` as `ff.cli(video, argv)`.\n\n## Templates\n\n- `ff.template(markup)` parses SVG once. `{name}` holes fill attribute values or whole\n  child nodes. A hole value can be a number, a string, a `Color`, a `Transform`, a\n  `Path`, an `Image`, another `Svgr`, a list of them, or `None` (drops the attribute).\n- `ff.svgr(markup, **values)` is a one-shot template; prefer `ff.template` in\n  `render_frame`. Lists of `Svgr` join, `Svgr.concat(items)` too.\n- Supported: the SVG elements of resvg (shapes, paths, text, gradients, filters,\n  masks, clip paths, images). Static `style=\"...\"` becomes attributes.\n\n## Animation\n\n- `ff.timeline(*keyframes)`: each keyframe is `(at, from, to[, easing])`. `at` is a\n  start second (the tween ends at the next keyframe) or `(start, end)`. Values are\n  numbers, tuples, colors (`Color` or CSS strings) or `Transform`s. Easing:\n  `Easing.LINEAR`, `EASE_IN`, `EASE_OUT`, `EASE_IN_OUT`, `Easing.cubic_bezier(...)`,\n  `Easing.spring(mass, stiffness, damping)`, or the names `\"ease-out\"` etc.\n- `frame.animate(tl)` gives the value at this frame; `frame.animate_loop(tl)` repeats it.\n- `Transform(translate=(x, y), rotate=deg, scale=s, skew=(x, y))`, `Transform.translate(x, y)`.\n  Like SVG, rotation and scale turn around the point (0, 0): use\n  `Transform(rotate=(deg, (cx, cy)))`, or put the shape at (0, 0) in a translated `<g>`.\n\n## Text, audio, video, shaders\n\n- **Fonts**: text without `font-family` uses Arial (`ff.cli(video, default_font=\"Arial\")`).\n  System fonts differ per machine: Helvetica is not found on macOS and falls back to\n  another font. Name `Arial`, or put `.ttf`/`.otf` files in a media folder, pass\n  `media=ff.Media(\"media\")` and use their family name. With `load_system_fonts=False`\n  in `ff.cli`, every machine uses the same fonts. `reel.frames` and `reel.inspect`\n  report a missing font.\n- `frame.text_width(ctx, text, family=, size=, weight=)`, `frame.text_fit(ctx, text, max_width, ...)`,\n  `frame.text_layout(ctx, text, width=, size=, align=, x=, y=)` (wrapped lines, `.svgr()`).\n- `frame.visualize_audio(ctx, \"music.mp3\", sample_size=512, smooth_level=3)` gives a spectrum\n  list; `ff.center_spectrum_low_frequencies(spectrum)` mirrors it.\n- `frame.subtitle_phrase(ctx, \"talk.srt\")`: the subtitle text at this frame.\n- `frame.video_frame(ctx, \"clip.mp4\", start_from=, speed=, looping=)` gives a `VideoFrame`\n  whose `.image` goes into `<image href>`. `ff.Clip(\"clip.mp4\", 2, 6).speed(2).image(frame, ctx)`.\n- `frame.play_lottie(ctx, \"anim.json\", x=, y=, width=, height=)` gives an `Svgr`.\n- `ff.Shader.sksl(src)` / `ff.Shader.shadertoy(src)`, built once; `shader.draw(frame, {\"color\": Color(...)})`.\n- `AudioTrack(file, start, end)` with `.volume() .fade_in() .fade_out() .offset() .pan()\n  .voice() .duck_under_voice() .normalize_lufs()`.\n\n## Speed rules\n\n- Build templates, timelines, paths and shaders at module level or in `__init__`.\n- `render_frame` only computes values and calls one template. No file reads, no image\n  decoding, no per-pixel Python.\n- Large repeated shapes: put them in the static part of the template; a static subtree\n  is built once and shared by every frame.\n- Typical speed: hundreds of 1080p frames per second on the CPU renderer. The\n  `reel.render(...)` result gives `.rendered.frames_per_second` and `.rendered.size_bytes`.\n\n## CLI\n\nEvery script has these commands: `render [-o out.mp4] [RANGE] [--draft]`, `frame SPECS -o DIR`,\n`strip -o sheet.png`, `inspect`, `timeline`, `svg SPEC`, `audio`. Global options:\n`--renderer cpu|skia-cpu|gpu`, `--scale 0.5`, `--json`. Time specs: `120f`, `3.2s`, `1:05.5`,\n`50%`, `start`, `end`, a scene name, `Intro@1.2s`, `#3`.",
+          "id": "guide",
+          "parameters": [],
+          "result": {
+            "type": "string"
+          },
+          "activity": {
+            "presenter": "generic",
+            "label": "Read the video guide",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "Size, fps, duration, scenes and audio tracks, without rendering.",
+          "id": "timeline",
+          "parameters": [
+            {
+              "name": "script",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "audio": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "duration_frames": {
+                "type": "integer"
+              },
+              "duration_seconds": {
+                "type": "number"
+              },
+              "fps": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "scenes": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "fps",
+              "width",
+              "height",
+              "duration_frames",
+              "duration_seconds",
+              "scenes",
+              "audio"
+            ],
+            "type": "object"
+          },
+          "activity": {
+            "presenter": "generic",
+            "label": "Read video timeline",
+            "show_start": false
+          }
+        },
+        {
+          "doc": "Render single frames to PNG and report problems in them (clipped text, missing media).\n\nUse it to look at the result before a full render. Without `output_dir`, PNGs go to\na scratch directory. At most 8 frames are attached. Defaults to Skia to avoid\ndropped static groups in the CPU renderer.",
+          "id": "frames",
+          "parameters": [
+            {
+              "name": "script",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": "0s,50%,end",
+              "doc": "Comma-separated time specs: 0s, 2.5s, 120f, 50%, end, a scene name, Intro@1s",
+              "name": "at",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "default": null,
+              "name": "output_dir",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "renderer",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "doc": "Resolution factor, for example 0.5",
+              "name": "scale",
+              "required": false,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": true,
+              "doc": "Attach the PNGs so that you and the person see them",
+              "name": "attach",
+              "required": false,
+              "type": "boolean"
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "attachment_ids": {
+                "description": "Attached PNGs, in shot order",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "shots": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "diagnostics": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "frame": {
+                      "type": "integer"
+                    },
+                    "path": {
+                      "description": "The PNG file",
+                      "type": "string"
+                    },
+                    "scenes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "seconds": {
+                      "type": "number"
+                    },
+                    "spec": {
+                      "description": "The time spec that selected the frame",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "spec",
+                    "path",
+                    "frame",
+                    "seconds",
+                    "scenes",
+                    "diagnostics"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "shots",
+              "attachment_ids"
+            ],
+            "type": "object"
+          },
+          "tag": "verification",
+          "activity": {
+            "presenter": "generic",
+            "label": "Render video frames",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "Render and encode the video (audio mixed in). Writes `output`, replacing it.",
+          "id": "render",
+          "parameters": [
+            {
+              "name": "script",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": null,
+              "doc": "Video file; default out/<script name>.mp4 in the workspace",
+              "name": "output",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "doc": "Only this range: 10s..20s, ..5s, a scene name",
+              "name": "range",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": false,
+              "doc": "Half resolution and the fastest encoder preset",
+              "name": "draft",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "default": null,
+              "name": "renderer",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "scale",
+              "required": false,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": 3600.0,
+              "name": "timeout_s",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "default": true,
+              "doc": "Attach the video for the person when it is at most 64 MiB",
+              "name": "attach",
+              "required": false,
+              "type": "boolean"
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "attachment_id": {
+                "description": "The attached video, when it is small enough",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rendered": {
+                "additionalProperties": false,
+                "properties": {
+                  "elapsed_seconds": {
+                    "description": "Wall time of the render, encoding included",
+                    "type": "number"
+                  },
+                  "end_frame": {
+                    "description": "Exclusive",
+                    "type": "integer"
+                  },
+                  "frames": {
+                    "description": "end_frame - start_frame",
+                    "type": "integer"
+                  },
+                  "frames_per_second": {
+                    "description": "Rendering speed: frames / elapsed_seconds",
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "integer"
+                  },
+                  "output": {
+                    "description": "The video file",
+                    "type": "string"
+                  },
+                  "size_bytes": {
+                    "description": "Size of the video file in bytes",
+                    "type": "integer"
+                  },
+                  "start_frame": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "output",
+                  "start_frame",
+                  "end_frame",
+                  "width",
+                  "height",
+                  "elapsed_seconds",
+                  "frames",
+                  "frames_per_second",
+                  "size_bytes"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "rendered",
+              "attachment_id"
+            ],
+            "type": "object"
+          },
+          "tag": "mutation",
+          "activity": {
+            "presenter": "generic",
+            "label": "Render video",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "Write a silent looping GIF with one palette and full opaque frames.\n\nRequires `ffmpeg` on PATH. Skia is the default so scripts using an older\nexternal fframes interpreter also avoid the CPU static-group dropout bug.",
+          "id": "gif",
+          "parameters": [
+            {
+              "name": "script",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "doc": "GIF file to write",
+              "name": "output",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": 15,
+              "doc": "Frames per second, from 1 to 50",
+              "name": "fps",
+              "required": false,
+              "type": "integer"
+            },
+            {
+              "default": null,
+              "doc": "Width in pixels; defaults to the script's width",
+              "name": "width",
+              "required": false,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "renderer",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": 3600.0,
+              "name": "timeout_s",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "default": true,
+              "doc": "Attach the GIF if it is at most 64 MiB",
+              "name": "attach",
+              "required": false,
+              "type": "boolean"
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "attachment_id": {
+                "description": "The attached GIF, when it is small enough",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rendered": {
+                "additionalProperties": false,
+                "properties": {
+                  "elapsed_seconds": {
+                    "type": "number"
+                  },
+                  "fps": {
+                    "type": "integer"
+                  },
+                  "frames": {
+                    "type": "integer"
+                  },
+                  "height": {
+                    "type": "integer"
+                  },
+                  "output": {
+                    "description": "The GIF file",
+                    "type": "string"
+                  },
+                  "size_bytes": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "output",
+                  "frames",
+                  "fps",
+                  "width",
+                  "height",
+                  "elapsed_seconds",
+                  "size_bytes"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "rendered",
+              "attachment_id"
+            ],
+            "type": "object"
+          },
+          "tag": "mutation",
+          "activity": {
+            "presenter": "generic",
+            "label": "Render GIF",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "Find one-frame flashes and possible element dropouts. Requires `ffmpeg` on PATH.\n\nCompare each frame to its neighbors at reduced resolution. Review flagged frames:\nintentional flashes can also match. Checks the file's frames, not viewer playback.",
+          "id": "flicker",
+          "parameters": [
+            {
+              "doc": "GIF, MP4 or fframes Python script",
+              "name": "path",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": 0.25,
+              "doc": "Minimum percentage of pixels that flash",
+              "name": "threshold_pct",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "default": 5.0,
+              "doc": "Minimum percentage of pixels in flattened tiles",
+              "name": "vanished_pct",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "default": null,
+              "name": "renderer",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": 3600.0,
+              "name": "timeout_s",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "checked_frames": {
+                "description": "Decoded frames; only interior frames have two neighbors",
+                "type": "integer"
+              },
+              "flicker_frames": {
+                "items": {
+                  "$ref": "#/$defs/frame_percent"
+                },
+                "type": "array"
+              },
+              "vanished_frames": {
+                "description": "Possible brief element dropouts",
+                "items": {
+                  "$ref": "#/$defs/frame_percent"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "checked_frames",
+              "flicker_frames",
+              "vanished_frames"
+            ],
+            "type": "object"
+          },
+          "tag": "verification",
+          "activity": {
+            "presenter": "generic",
+            "label": "Check video for flicker",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "Check sampled frames for missing media and fonts, clipped text and errors, without encoding.",
+          "id": "inspect",
+          "parameters": [
+            {
+              "name": "script",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "checked_frames": {
+                "type": "integer"
+              },
+              "findings": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "checked_frames",
+              "findings"
+            ],
+            "type": "object"
+          },
+          "tag": "verification",
+          "activity": {
+            "presenter": "generic",
+            "label": "Inspect video",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "One PNG with 12 labelled, evenly spaced frames: review the motion of the whole video.",
+          "id": "strip",
+          "parameters": [
+            {
+              "name": "script",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": null,
+              "name": "output",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "script_args",
+              "required": false,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            {
+              "default": null,
+              "name": "python",
+              "required": false,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            {
+              "default": true,
+              "name": "attach",
+              "required": false,
+              "type": "boolean"
+            }
+          ],
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "attachment_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "diagnostics": {
+                "description": "Findings, each with its frame",
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "frames": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "output": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "output",
+              "frames",
+              "attachment_id",
+              "diagnostics"
+            ],
+            "type": "object"
+          },
+          "activity": {
+            "presenter": "generic",
+            "label": "Make contact sheet",
+            "show_start": true
+          }
+        },
+        {
+          "doc": "Write a starter video script (a timeline, a template, a video class) to `path`.\n\nRefuses to overwrite a file. Returns the written path.",
+          "id": "new",
+          "parameters": [
+            {
+              "name": "path",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "default": "Hello fframes",
+              "name": "title",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "default": 1920,
+              "name": "width",
+              "required": false,
+              "type": "integer"
+            },
+            {
+              "default": 1080,
+              "name": "height",
+              "required": false,
+              "type": "integer"
+            },
+            {
+              "default": 30,
+              "name": "fps",
+              "required": false,
+              "type": "integer"
+            },
+            {
+              "default": 5.0,
+              "doc": "Seconds",
+              "name": "duration",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "result": {
+            "type": "string"
+          },
+          "tag": "mutation",
+          "activity": {
+            "presenter": "generic",
+            "label": "Create video script",
+            "show_start": false
+          }
+        }
+      ]
     }
+  ],
+  "prompt": {
+    "handler": "_prompt",
+    "audience": "all"
   }
 }

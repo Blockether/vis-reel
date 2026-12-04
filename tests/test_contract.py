@@ -1,7 +1,6 @@
 """Check the reel contract and compare both tool implementations."""
 
 import dataclasses
-import importlib.util
 import inspect
 import json
 import os
@@ -24,30 +23,23 @@ def package_result(result):
 
 
 @pytest.fixture
-def reel(monkeypatch):
-    spec = importlib.util.spec_from_file_location("reel_contract_extension", ROOT / "extension.py")
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)
-    spec.loader.exec_module(module)
-    return module
+def reel(bound_entry):
+    return bound_entry[0]
 
 
-def test_contract_matches_python(reel):
-    from blockether.vis._declare import discover
-
-    spec = discover(reel).to_declaration()
-    tools = {item["name"] for item in spec["symbols"][0]["methods"]}
-    assert tools == {t["id"] for t in CONTRACT["tools"]}
-    for tool in CONTRACT["tools"]:
+def test_contract_matches_python(bound_entry):
+    reel, tools = bound_entry
+    methods = CONTRACT["groups"][0]["methods"]
+    assert tools.keys() == {tool["id"] for tool in methods}
+    for tool in methods:
         fn = getattr(reel.Reel(), tool["id"])
-        assert tool["doc"] == inspect.getdoc(fn)
         assert [p["name"] for p in tool["parameters"]] == list(inspect.signature(fn).parameters)
         for param in tool["parameters"]:
             python_param = inspect.signature(fn).parameters[param["name"]]
             assert param["required"] == (python_param.default is inspect.Parameter.empty)
             if not param["required"]:
                 assert param["default"] == python_param.default
-    assert CONTRACT["prompts"]["python"] == reel.PROMPT
+    assert reel._prompt({}) == reel.PROMPT
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert CONTRACT["version"] == project["version"]
     assert (ROOT / "src/vis_reel/starter.py.in").read_bytes() == (
@@ -127,7 +119,7 @@ def test_babashka_parity(reel, tmp_path, monkeypatch):
         "attachments": attachments,
     }
     assert expected["flicker"]["flicker_frames"][0]["frame"] == 2
-    for tool in CONTRACT["tools"]:
+    for tool in CONTRACT["groups"][0]["methods"]:
         Draft202012Validator(package_result(tool["result"])).validate(actual[tool["id"]])
     assert "(reel/frames" in actual.pop("guide")
     assert "await reel.frames" in r.guide()
