@@ -18,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "vis-extension.json").read_text())
 
 
+def package_result(result):
+    """Give the result validator the package definitions."""
+    return {**result, "$defs": CONTRACT["$defs"]}
+
+
 @pytest.fixture
 def reel(monkeypatch):
     spec = importlib.util.spec_from_file_location("reel_contract_extension", ROOT / "extension.py")
@@ -123,7 +128,7 @@ def test_babashka_parity(reel, tmp_path, monkeypatch):
     }
     assert expected["flicker"]["flicker_frames"][0]["frame"] == 2
     for tool in CONTRACT["tools"]:
-        Draft202012Validator(tool["result"]).validate(actual[tool["id"]])
+        Draft202012Validator(package_result(tool["result"])).validate(actual[tool["id"]])
     assert "(reel/frames" in actual.pop("guide")
     assert "await reel.frames" in r.guide()
     for results in (actual, expected):

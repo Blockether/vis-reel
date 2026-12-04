@@ -27,8 +27,18 @@
                                              :out :string :err :string :in ""})]
                {"exit" (:exit result)}))))
 
+(defn- declared-tools []
+  (load-file "extension.bb")
+  (let [contract (json/parse-string (slurp "../vis-extension.json" :encoding "UTF-8") true)
+        ns-name (symbol (get-in contract [:implementations :babashka :ns]))]
+    (into {}
+          (for [{:keys [id handler]} (:tools contract)
+                :let [id (str/replace id "_" "-")
+                      handler-var (ns-resolve ns-name (symbol (or handler id)))]]
+            [(keyword id) handler-var]))))
+
 (defn parity [workspace scratch python]
-  (let [tools (into {} (map (juxt :id :fn)) (get-in (load-file "extension.bb") [:vis/extension :tools]))
+  (let [tools (declared-tools)
         attachments (atom [])]
     (binding [vis/*host-call* (host workspace scratch python attachments)]
       (let [new ((tools :new) "copy.py" {:title "Hello é😀" :width 96 :height 72 :fps 10 :duration 0.6})
