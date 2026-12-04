@@ -28,18 +28,19 @@
                {"exit" (:exit result)}))))
 
 (defn parity [workspace scratch python]
-  (let [attachments (atom [])]
+  (let [tools (into {} (map (juxt :id :fn)) (get-in (load-file "extension.bb") [:vis/extension :tools]))
+        attachments (atom [])]
     (binding [vis/*host-call* (host workspace scratch python attachments)]
-      (let [new (reel/new "copy.py" {:title "Hello é😀" :width 96 :height 72 :fps 10 :duration 0.6})
+      (let [new ((tools :new) "copy.py" {:title "Hello é😀" :width 96 :height 72 :fps 10 :duration 0.6})
             starter (slurp new :encoding "UTF-8")
-            t (reel/timeline "fixture.py" {})
-            shots (reel/frames "fixture.py" {:at "0s,20%,end" :output-dir "frames"})
-            strip (reel/strip "fixture.py" {:output "contact.png"})
-            findings (reel/inspect "fixture.py" {})
-            render (reel/render "fixture.py" {:output "fixed.mp4" :range "0s..end" :draft true})
-            gif (reel/gif "fixture.py" "clip.gif" {:width 65 :fps 15})
-            flicker (reel/flicker "fixture.py" {})]
-        (wire {:guide (reel/guide) :new new :starter starter :timeline t :frames shots :strip strip
+            t ((tools :timeline) "fixture.py" {})
+            shots ((tools :frames) "fixture.py" {:at "0s,20%,end" :output-dir "frames"})
+            strip ((tools :strip) "fixture.py" {:output "contact.png"})
+            findings ((tools :inspect) "fixture.py" {})
+            render ((tools :render) "fixture.py" {:output "fixed.mp4" :range "0s..end" :draft true})
+            gif ((tools :gif) "fixture.py" "clip.gif" {:width 65 :fps 15})
+            flicker ((tools :flicker) "fixture.py" {})]
+        (wire {:guide ((tools :guide)) :new new :starter starter :timeline t :frames shots :strip strip
                :inspect findings :render render :gif gif
                :flicker flicker :attachments @attachments})))))
 
