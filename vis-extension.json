@@ -1,7 +1,7 @@
 {
   "contract_version": 2,
   "name": "vis-reel",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Make videos in Python with fframes: scaffold, inspect, render frames and video.",
   "category": "tools",
   "alias": "reel",

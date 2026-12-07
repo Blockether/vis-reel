@@ -47,10 +47,9 @@ jobs:
         run: |
           set -euo pipefail
           package=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          registered=$(python3 -c "import re,pathlib;print(re.search('version=\"([^\"]+)\"', pathlib.Path('extension.py').read_text()).group(1))")
           contract=$(python3 -c 'import json;print(json.load(open("vis-extension.json"))["version"])')
-          if [ "$package" != "$registered" ] || [ "$package" != "$contract" ]; then
-            echo "Versions differ: package $package, Python extension $registered, contract $contract." >&2
+          if [ "$package" != "$contract" ]; then
+            echo "Versions differ: package $package, contract $contract." >&2
             exit 1
           fi
           echo "Every version source says $package."

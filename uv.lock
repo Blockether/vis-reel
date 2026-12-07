@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "vis-reel"
-version = "0.3.0"
+version = "0.4.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fframes", version = "0.1.2", source = { url = "https://github.com/Blockether/fframes-python/releases/download/v0.1.2/fframes-0.1.2-cp310-abi3-macosx_15_0_arm64.whl" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
