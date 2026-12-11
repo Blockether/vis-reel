@@ -5,10 +5,12 @@
   "description": "Make videos in Python with fframes: scaffold, inspect, render frames and video.",
   "category": "tools",
   "alias": "reel",
-  "env": [
-    "FFRAMES_PYTHON",
-    "TMPDIR"
-  ],
+  "permissions": {
+    "env": [
+      "FFRAMES_PYTHON",
+      "TMPDIR"
+    ]
+  },
   "tools": [],
   "$defs": {
     "frame_percent": {
